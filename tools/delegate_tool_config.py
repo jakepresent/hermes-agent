@@ -166,9 +166,10 @@ def _get_worktree_isolation() -> bool:
     return bool(_load_config().get("worktree_isolation", False))
 
 def _get_max_async_children() -> int:
-    """Concurrency cap for background delegations == delegation.max_concurrent_children. At capacity a new async
-    dispatch is REJECTED (not queued) so a runaway model can't pile up unbounded background work; the caller then
-    runs synchronously. A leftover ``delegation.max_async_children`` key is ignored with a one-time warning."""
+    """Concurrency cap for background delegations == delegation.max_concurrent_children. Fork: at capacity a model
+    delegation is queued behind at most one more pool's worth of waiting units and refused past that, so a runaway
+    model can't pile up unbounded background work; callers that don't opt in (cron, auto-resume) are rejected
+    (divergence manifest §25). A leftover ``delegation.max_async_children`` key is ignored with a one-time warning."""
     if _load_config().get("max_async_children") is not None:
         _warn_once(
             "_LEGACY_MAX_ASYNC_WARNED", "delegation.max_async_children is deprecated and ignored; "

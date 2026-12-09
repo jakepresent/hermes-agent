@@ -382,6 +382,18 @@ The clarify ping has two halves, and both must survive a replay: the gateway res
 
 **Primary gate:** `tests/tools/test_delegate_queue_at_capacity.py` (5 of 5 red on plain v0.23.4; the queue test times out there because the call runs inline). `tests/tools/test_delegate_capacity_interrupt.py` dropped its `capacity` case, which pinned the inline fallback.
 
+### 26. Cron ledger lock contention (upstream backport)
+
+**Purpose:** On Dec 9, 2026 three cron workers started in the same second at 04:00. Two waited more than 5 s for the write lock on `cron/executions.db`, exited 1 with `database is locked` before adopting their claims, and those occurrences were skipped (storage-retention and the Ballpark health ping). Upstream fixed this after v0.23.4. This entry is a temporary backport, not fork behavior.
+
+**Behavior to preserve:** A worker's adoption retries SQLITE_BUSY/LOCKED with jittered backoff for one handoff grace (30 s) measured from its first attempt. The fenced compare-and-set stays the only authority, so a retry cannot adopt twice. A worker that exits while its row is still `claimed` with the handoff pending reports through the dispatch-failure lane exactly once, even after the acknowledgement window. Every ledger connection uses a 30 s busy timeout (`LEDGER_BUSY_TIMEOUT_MS`). This composes with §23: signal deaths before adoption still relaunch once.
+
+**Replay commit:** this backport ports upstream `8d55bc315de`, `868643d1769`, `b1457410c1a`, `e60de0709f2` and test fix `8a2dac12591`. **Drop it at the next upgrade** when the new base contains those commits. The one fork-only edit is the test import path: `GatewayChildDispatch` and `restart_safe_gateway_child_argv` live in `tools/process_registry.py` on v0.23.4 instead of `gateway/systemd_scope.py`.
+
+**Primary paths:** `cron/scheduler_adoption.py`, `cron/scheduler.py` (`_run_external_worker_payload`, `_wait_for_external_cron_worker_body`, `_wait_for_external_cron_worker`) and `cron/executions.py` (`_connect`).
+
+**Preservation gate:** `tests/cron/test_worker_adoption_contention.py` and `tests/cron/test_ledger_write_contention.py` (9 of 10 red on plain v0.23.4).
+
 ## Intentionally absent
 
 Do not revive these from the old fork unless Jake makes a new product decision:

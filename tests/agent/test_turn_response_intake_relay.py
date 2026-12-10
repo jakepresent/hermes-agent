@@ -78,3 +78,34 @@ def test_inline_thinking_block_is_relayed_without_the_reply():
         content="<REASONING_SCRATCHPAD>plan step one</REASONING_SCRATCHPAD>\nThe answer is 42.",
     )
     assert calls == [("reasoning.available", "_thinking", "plan step one", None)]
+
+
+# --- Fork: messaging-gateway thinking feed (display.platforms.<p>.thinking_progress) ---------------
+
+
+def test_streamed_reasoning_is_relayed_whole_to_an_opted_in_gateway_feed():
+    """Anthropic always streams thinking deltas, which marks the response as natively streamed even
+    though a messaging-gateway turn has no reasoning sink. With the platform's thinking_progress on,
+    the completed block must still reach the progress feed, untruncated."""
+    agent = _Agent()
+    agent._native_reasoning_streamed = True
+    agent.thinking_progress = True
+    long_reasoning = "I'm checking the cron ledger first. " * 30  # well past the 500-char preview
+    calls = _run(agent, content="", reasoning=long_reasoning)
+    assert calls == [("reasoning.available", "_thinking", long_reasoning.strip(), None)]
+
+
+def test_streamed_reasoning_stays_silent_without_the_gateway_opt_in():
+    """Surfaces that streamed the deltas live (CLI, TUI, Desktop) keep the #132477 de-dup."""
+    for flag in (False, None, "yes"):  # only a real True opts in (a Mock attribute must not)
+        agent = _Agent()
+        agent._native_reasoning_streamed = True
+        agent.thinking_progress = flag
+        assert _run(agent, content="", reasoning="plan step one") == []
+
+
+def test_unstreamed_reasoning_keeps_the_500_char_preview_off_the_gateway_feed():
+    agent = _Agent()
+    long_reasoning = "x" * 900
+    calls = _run(agent, content="", reasoning=long_reasoning)
+    assert calls == [("reasoning.available", "_thinking", "x" * 500, None)]

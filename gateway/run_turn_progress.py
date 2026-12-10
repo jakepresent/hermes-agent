@@ -248,7 +248,7 @@ class GatewayTurnProgressMixin:
         if event_type == "_thinking" or tool_name == "_thinking":
             thinking_text = (preview if tool_name == "_thinking" else tool_name) if ctx._thinking_enabled else None
             if thinking_text:
-                ctx.progress_queue.put(t("gateway.progress.thinking_prefix", text=thinking_text))
+                ctx.progress_queue.put(self._progress_thinking_line(thinking_text))
             return
         # Native task cards consume the ID-bearing tool_start/tool_complete callbacks instead;
         # name-correlated text events would duplicate cards and mispair concurrent same-tool calls.
@@ -277,6 +277,29 @@ class GatewayTurnProgressMixin:
         msg = self._progress_build_message(tool_name, preview, args)
         if msg is not None:
             self._progress_emit(msg)
+
+    # Fork: reasoning_style -> (first-line prefix, continuation prefix). Thinking in the progress
+    # feed takes the platform's reasoning look (Discord: grey "-# " subtext) so it reads as the
+    # model's scratch work, not as a message. Blank lines are dropped: every quoted line already
+    # breaks, and a bare "-#" would print literally.
+    _THINKING_QUOTE_PREFIXES = {"subtext": ("-# 💭 ", "-# "), "blockquote": ("> 💭 ", "> ")}
+
+    def _progress_thinking_line(self, text: str) -> str:
+        ctx = self._ctx
+        style = "code"
+        try:
+            from gateway.run import _platform_config_key
+
+            style = ctx.resolve_display_setting(
+                ctx.user_config, _platform_config_key(ctx.source.platform), "reasoning_style", "code")
+        except Exception:
+            logger.debug("reasoning_style resolution failed for thinking progress", exc_info=True)
+        prefixes = self._THINKING_QUOTE_PREFIXES.get(style)
+        lines = [ln.strip() for ln in str(text).splitlines() if ln.strip()]
+        if not prefixes or not lines:
+            return t("gateway.progress.thinking_prefix", text=text)
+        first, rest = prefixes
+        return "\n".join([first + lines[0], *(rest + ln for ln in lines[1:])])
 
     def _progress_subagent_notice(self, preview, kwargs: dict) -> None:
         """Only terminal failure statuses render (same notice rail as credit warnings)."""

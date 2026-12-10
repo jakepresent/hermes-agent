@@ -394,6 +394,21 @@ The clarify ping has two halves, and both must survive a replay: the gateway res
 
 **Preservation gate:** `tests/cron/test_worker_adoption_contention.py` and `tests/cron/test_ledger_write_contention.py` (9 of 10 red on plain v0.23.4).
 
+### 27. Live thinking in the messaging progress feed
+
+**Purpose:** Jake wants a Claude Code-style feed on Discord: each step's thinking, then its tool calls, then the answer. Upstream's `display.platforms.<p>.thinking_progress` lane never fired for Claude. The Anthropic stream always emits thinking deltas, which marks the response as "reasoning already streamed", but a messaging turn has no reasoning sink (`reasoning_callback` is cleared per turn). So `_relay_thinking` skipped the only display the thinking had.
+
+**Behavior to preserve:**
+
+- When `agent.thinking_progress is True` (set per turn by the gateway runner from the platform's `thinking_progress`), `_relay_thinking` relays the completed reasoning block as `reasoning.available` even after native deltas streamed, and sends the whole block instead of the 500-char preview. Every other surface (CLI, TUI, Desktop, API) keeps upstream's de-dup and preview. Only a real `True` opts in, so a Mock attribute does not.
+- The gateway renders that thinking with the platform's `reasoning_style`. Discord's `subtext` gives grey `-# 💭` lines, `blockquote` gives `> 💭`, and anything else keeps upstream's `💬 {text}`. Blank lines are dropped, and the per-line prefix keeps code fences in the reasoning from opening a block.
+- Jake's config: `display.platforms.discord.thinking_progress: true`.
+- Known limit: thinking for a step appears when that step's model response finishes (alongside its tool calls). It does not stream token by token while the model is still thinking.
+
+**Primary paths:** `agent/turn_response_intake.py` (`_relay_thinking`) and `gateway/run_turn_progress.py` (`_progress_thinking_line`, `_THINKING_QUOTE_PREFIXES`).
+
+**Preservation gate:** `tests/agent/test_turn_response_intake_relay.py` (the three `gateway feed` cases) and `tests/gateway/test_thinking_progress_render.py` (5 of 7 red on plain v0.23.4).
+
 ## Intentionally absent
 
 Do not revive these from the old fork unless Jake makes a new product decision:

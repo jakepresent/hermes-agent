@@ -155,14 +155,20 @@ def _relay_thinking(agent: Any, content: str, assistant_message: Any = None) -> 
     # Native reasoning already went out as ``reasoning.delta`` for this model response (the flag
     # resets per response in _reset_stream_delivery_tracking); re-emitting it as
     # ``reasoning.available`` renders the same thinking twice (#132477).
-    if getattr(agent, "_native_reasoning_streamed", False):
+    # Fork: a messaging-gateway turn whose platform opted into ``thinking_progress`` has no live
+    # reasoning sink (the runner clears ``reasoning_callback``), so the streamed deltas reached
+    # nobody. Its progress feed is the only place this step's thinking can show, and it shows the
+    # whole block rather than the 500-char preview other surfaces get.
+    gateway_feed = getattr(agent, "thinking_progress", False) is True
+    if getattr(agent, "_native_reasoning_streamed", False) and not gateway_feed:
         return
 
     reasoning_text = _reasoning_preview(agent, content, assistant_message)
     if not reasoning_text:
         return
     try:
-        agent.tool_progress_callback("reasoning.available", "_thinking", reasoning_text[:500], None)
+        agent.tool_progress_callback(
+            "reasoning.available", "_thinking", reasoning_text if gateway_feed else reasoning_text[:500], None)
     except Exception:
         pass
 

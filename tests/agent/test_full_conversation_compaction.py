@@ -77,7 +77,11 @@ def test_full_source_proactive_and_iterative_handoff_one_no_tools_call(tmp_path,
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     db = open_persistence(profile_scope(home=tmp_path))
     seed_session(db, "full-input", "cli")
+    from tools.tool_result_storage import ARCHIVE_LIST_HEADING
+
     source = _history()
+    legacy_path = "~/example/cache/pruned/old_inventory_only.txt"
+    source[1]["content"] += f"\n\n{ARCHIVE_LIST_HEADING}\n- {legacy_path}"
     seed_messages(db, "full-input", *source)
     engine = _engine(mode)
     engine.bind_session_state(db, "full-input", persistence=db)
@@ -102,6 +106,7 @@ def test_full_source_proactive_and_iterative_handoff_one_no_tools_call(tmp_path,
     assert BODY in prompt and ARGS in prompt and OLD in prompt and RECENT in prompt
     assert STEERING in prompt and CORRECTION in prompt
     assert prompt.count("PRIOR-HANDOFF-ONCE") == 1
+    assert legacy_path not in prompt and ARCHIVE_LIST_HEADING not in prompt
     assert "STANDING-SYSTEM-MUST-NOT-BE-RESUMMARIZED" not in prompt
     assert "REPLACED REGION" in prompt and "RETAINED RECENT TAIL" in prompt
     replaced = prompt.split("BEGIN REPLACED REGION", 1)[1].split("END REPLACED REGION", 1)[0]

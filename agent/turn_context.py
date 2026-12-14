@@ -1292,13 +1292,15 @@ def build_turn_context(
     # Before this turn's message is appended and compaction rebinds the history.
     previous_user_message = _previous_user_message_text(conversation_history) if agent._memory_manager else ""
 
-    # Copy so the caller's list is never mutated.
-    messages = list(conversation_history) if conversation_history else []
+    # Copy so the caller's list and stored history are never mutated. A pre-index compaction
+    # handoff is projected with a short pointer before token estimates and request assembly.
+    from agent.context_compressor_window import index_legacy_compaction_archives
+    messages = index_legacy_compaction_archives(list(conversation_history) if conversation_history else [])
     user_msg, pending_cli_message = _stage_turn_user_message(
         agent, user_message, persist_user_message, persist_user_timestamp,
         persist_user_platform_id, persist_user_display_kind, persist_user_display_metadata,
     )
-    _hydrate_from_history(agent, conversation_history)
+    _hydrate_from_history(agent, messages)
     # Every estimator this turn prices images at the cost learned from this model's real usage.
     bind_image_token_cost(agent)
     # Append the user message now that close persistence is safe.

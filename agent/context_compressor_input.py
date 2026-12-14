@@ -104,6 +104,7 @@ def serialize_full_records(compressor: Any, turns: list[dict[str, Any]],
         _MEDIA_DIRECTIVE_RE, _extract_tool_call_name_and_args, _redact_compaction_text, _summary_part_text, _tc_get,
         clarify_result_text,
     )
+    from tools.tool_result_storage import strip_archive_inventory
 
     call_names = call_names if call_names is not None else full_call_names(turns)
 
@@ -119,6 +120,8 @@ def serialize_full_records(compressor: Any, turns: list[dict[str, Any]],
             content = rehydrate_archived_original(content, rehydrate)
         if isinstance(content, list):
             content = "\n".join(_summary_part_text(part) for part in content if isinstance(part, (dict, str)))
+        if isinstance(content, str) and compressor._is_context_summary_message(msg):
+            content = strip_archive_inventory(content)
         content = _redact_compaction_text(content or "")
         body, steering = split_steering_suffix(content) if role == "tool" else (content, "")
         if role == "tool" and call_names.get(msg.get("tool_call_id", "")) == "clarify":

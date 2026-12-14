@@ -15,6 +15,7 @@ import shlex
 import tempfile
 import threading
 import time
+from pathlib import Path
 from typing import Any, NamedTuple
 
 from session_rules.media import PRUNED_SUBDIR, SPILLOVER_SUBDIR, archive_refs_in_text
@@ -114,7 +115,7 @@ def referenced_archive_refs(home) -> set | None:
                 refs.update(archive_refs_in_text(content, api_content))
     except (OSError, *STORE_FAILURES):
         return None
-    return refs
+    return expand_archive_indexes(home, refs)
 
 
 def cleanup_spillover_cache(max_age_hours: int | None = None) -> int:
@@ -481,6 +482,105 @@ def archive_compaction_drops(
 
 
 ARCHIVE_LIST_HEADING = "Archived tool output (exact originals; read_file a path to recover one):"
+_ARCHIVE_INDEX_HEADING = "Archived tool output index (search this file or page it with read_file to find exact originals):"
+_INLINE_ARCHIVE_LIST_CHARS = 2_048
+_INDEX_REF = re.compile(r"cache/pruned/_archive_index_([0-9a-f]{64})\.txt")
+_LEGACY_ARCHIVE_LIST = re.compile(
+    r"\n\n" + re.escape(ARCHIVE_LIST_HEADING) + r"(?:\n- [^\n]*cache/pruned/[A-Za-z0-9_.-]+)+(?=\n|$)"
+)
+_ARCHIVE_INDEX_LINE = re.compile(r"\n\n" + re.escape(_ARCHIVE_INDEX_HEADING) + r"\n[^\n]*" + _INDEX_REF.pattern + r"(?=\n|$)")
+
+
+def is_archive_index_ref(ref: str) -> bool:
+    return _INDEX_REF.fullmatch(ref) is not None
+
+
+def expand_archive_indexes(home: Path, refs: set[str]) -> set[str] | None:
+    """Keep the index itself and every original it owns. On unreadable/corrupt indexes,
+    ownership is unknown; retention must not delete originals on that basis."""
+    expanded = set(refs)
+    for ref in refs:
+        if not (match := _INDEX_REF.fullmatch(ref)):
+            continue
+        try:
+            path = Path(home) / ref
+            if path.is_symlink():
+                return None
+            data = path.read_bytes()
+            if hashlib.sha256(data).hexdigest() != match[1]:
+                return None
+            members = archive_refs_in_text(data.decode("utf-8"))
+        except (OSError, UnicodeError):
+            return None
+        expanded.update(member for member in members if member.startswith(PRUNED_SUBDIR + "/"))
+    return expanded
+
+
+def _archive_inventory(refs: set[str]) -> str:
+    """One archive path per line, using paths the current terminal backend can open."""
+    from hermes_constants import get_hermes_home
+
+    home = get_hermes_home()
+    return "\n".join(_archive_stub_path(str(home / ref)) for ref in sorted(refs))
+
+
+def _archive_index_pointer(refs: set[str]) -> str | None:
+    # Roll the previous flat index into the next one. Never force the model to traverse a chain.
+    from hermes_constants import get_hermes_home
+    from utils.files import atomic_write_bytes
+
+    if _archive_backend() is None:
+        return None
+    home = get_hermes_home()
+    if (expanded := expand_archive_indexes(home, refs)) is None:
+        return None
+    originals = {ref for ref in expanded if not _INDEX_REF.fullmatch(ref)}
+    data = (_archive_inventory(originals) + "\n").encode("utf-8")
+    path = home / PRUNED_SUBDIR / f"_archive_index_{hashlib.sha256(data).hexdigest()}.txt"
+    try:
+        if path.is_symlink():
+            return None
+        if not path.is_file() or path.read_bytes() != data:
+            atomic_write_bytes(path, data, mode=0o600, fsync_dir=True)
+    except OSError:
+        logger.warning("Could not write the tool archive index; keeping archive references inline", exc_info=True)
+        return None
+    return "\n\n" + _ARCHIVE_INDEX_HEADING + "\n" + _archive_stub_path(str(path))
+
+
+def _edit_archive_inventory(summary: str, edit) -> str:
+    """Edit only the handoff, even when it shares the row with literal user text."""
+    from session_rules.turns import _MERGED_SUMMARY_DELIMITER, _SUMMARY_END_MARKER
+
+    prior, sep, handoff = summary.partition(_MERGED_SUMMARY_DELIMITER)
+    if not sep:
+        prior, handoff = "", prior
+    handoff, end, live = handoff.partition(_SUMMARY_END_MARKER)
+    return prior + sep + edit(handoff) + end + live
+
+
+def strip_archive_inventory(summary: str) -> str:
+    """Bookkeeping is carried by the assembler, not rewritten by the summary model."""
+    if ARCHIVE_LIST_HEADING not in summary and _ARCHIVE_INDEX_HEADING not in summary:
+        return summary
+    return _edit_archive_inventory(summary, lambda s: _ARCHIVE_INDEX_LINE.sub("", _LEGACY_ARCHIVE_LIST.sub("", s)))
+
+
+def index_legacy_archive_inventory(summary: str) -> str:
+    """Replace generated, oversized path blocks only once their index is safely on disk."""
+    return _edit_archive_inventory(summary, _index_legacy_archive_list) if ARCHIVE_LIST_HEADING in summary else summary
+
+
+def _index_legacy_archive_list(summary: str) -> str:
+    blocks = list(_LEGACY_ARCHIVE_LIST.finditer(summary))
+    if sum(m.end() - m.start() for m in blocks) <= _INLINE_ARCHIVE_LIST_CHARS:
+        return summary
+    refs = archive_refs_in_text(*(m[0] for m in blocks))
+    if not (pointer := _archive_index_pointer(refs)):
+        return summary
+    # Keep the surrounding handoff and any carried user text byte-for-byte.
+    first = blocks[0]
+    return summary[:first.start()] + pointer + _LEGACY_ARCHIVE_LIST.sub("", summary[first.end():])
 
 
 def _row_text(row: Any) -> str:
@@ -498,14 +598,14 @@ def archive_list_for_summary(named: set[str], kept: list[dict[str, Any]]) -> str
     deterministic list to append to the committed summary; ``""`` when none. The generated summary may drop
     a pointer: this list keeps the model's recovery path, and the reference the retention sweep reads,
     whatever the summarizer wrote."""
-    from hermes_constants import get_hermes_home
-
     missing = named - pruned_archive_refs(kept)
     if not missing:
         return ""
-    home = get_hermes_home()
-    return "\n\n" + ARCHIVE_LIST_HEADING + "".join(
-        f"\n- {_archive_stub_path(str(home / ref))}" for ref in sorted(missing))
+    # Small lists are useful inline; large lists bypass the model's summary budget.
+    inventory = "\n\n" + ARCHIVE_LIST_HEADING + "".join(f"\n- {path}" for path in _archive_inventory(missing).splitlines())
+    if len(inventory) > _INLINE_ARCHIVE_LIST_CHARS or any(map(_INDEX_REF.fullmatch, missing)):
+        return _archive_index_pointer(missing) or inventory
+    return inventory
 
 
 def discard_archives(paths: list[str]) -> None:

@@ -43,6 +43,38 @@ def summary_view(
     return [*plan[:start], *window, *plan[end:]]
 
 
+def _index_legacy_content(content: Any) -> Any:
+    from tools.tool_result_storage import index_legacy_archive_inventory
+
+    if isinstance(content, str):
+        return index_legacy_archive_inventory(content)
+    if isinstance(content, list):
+        return [
+            {**part, "text": index_legacy_archive_inventory(part["text"])}
+            if isinstance(part, dict) and isinstance(part.get("text"), str) else part
+            for part in content
+        ]
+    return content
+
+
+def index_legacy_compaction_archives(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Project old handoffs before prompting, without rewriting archived or live transcript rows."""
+    from session_rules.turns import is_compaction_summary_message
+
+    for i, message in enumerate(messages):
+        if not is_compaction_summary_message(message):
+            continue
+        updates = {}
+        for key in ("content", "api_content"):
+            old = message.get(key)
+            new = _index_legacy_content(old)
+            if new != old:
+                updates[key] = new
+        if updates:
+            messages[i] = {**message, **updates}
+    return messages
+
+
 class CompactionWindowMixin:
     """Window planning shared by compress() and the background pass."""
 
@@ -149,10 +181,13 @@ class CompactionWindowMixin:
         nor the generated summary still name, listed in the summary row: the summarizer never saw the pointers
         (it read the originals), and the list keeps the model's path back and the reference the retention
         sweep keeps the file for."""
-        from tools.tool_result_storage import archive_list_for_summary, pruned_archive_refs
+        from tools.tool_result_storage import archive_list_for_summary, pruned_archive_refs, strip_archive_inventory
 
-        named = pruned_archive_refs(messages)
-        kept = [*messages[:start], *messages[max(end, scan.tail_start):], {"content": summary}]
+        named = pruned_archive_refs([*messages, {"content": summary}])
+        summary = strip_archive_inventory(summary)
+        # Assembly unwraps or drops old handoffs even in protected rows.
+        kept = [*self._assemble_head(messages, start), {"content": summary},
+                *self._assemble_tail(messages, end, scan.tail_start, scan.summary_indices)]
         return self._assemble_compressed(messages, start, end, scan, summary + archive_list_for_summary(named, kept))
 
     def _offload_window_results(

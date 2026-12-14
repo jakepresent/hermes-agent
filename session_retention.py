@@ -76,6 +76,24 @@ def remove_session_files(sessions_dir: Optional[Path], session_id: str) -> None:
             pass
 
 
+def _remove_unheld_archive(store_home: Path, subdir: str, name: str, referenced: set[str]) -> bool:
+    from session_rules.media import PRUNED_SUBDIR
+    from tools.tool_result_storage import expand_archive_indexes, is_archive_index_ref
+
+    directory = store_home / subdir
+    path = directory / name
+    ref = f"{subdir}/{name}"
+    if subdir == PRUNED_SUBDIR and is_archive_index_ref(ref) and path.exists():
+        if (members := expand_archive_indexes(store_home, {ref})) is None:
+            return False
+        for member in members - {ref}:
+            original = Path(member).name
+            if original not in referenced:
+                (directory / original).unlink(missing_ok=True)
+    path.unlink(missing_ok=True)
+    return True
+
+
 def collect_retired_spillover(store, store_home) -> None:
     """Unlink retired archives (spillover, and the proactive prune's originals) no surviving message references (a branch or compression sibling sharing the pointer keeps it until it dies too), then drop the collected candidates. A candidate is a spillover basename or a ``cache/pruned/<name>`` reference. Unknown reference set for a directory: keep its files and candidates."""
     from session_rules.media import PRUNED_SUBDIR, SPILLOVER_SUBDIR
@@ -85,17 +103,16 @@ def collect_retired_spillover(store, store_home) -> None:
         subdir, name = (PRUNED_SUBDIR, ref[len(PRUNED_SUBDIR) + 1:]) if ref.startswith(PRUNED_SUBDIR + "/") else (SPILLOVER_SUBDIR, ref)
         by_dir.setdefault(subdir, []).append((key, name))
     done = []
+    home = Path(store_home)
     for subdir, rows in by_dir.items():
-        archive_dir = Path(store_home) / subdir
-        if (referenced := referenced_spillover_names(archive_dir)) is None:
+        if (referenced := referenced_spillover_names(home / subdir)) is None:
             continue
         for key, name in rows:
             try:
-                if name not in referenced:
-                    (archive_dir / name).unlink(missing_ok=True)
+                if name in referenced or _remove_unheld_archive(home, subdir, name, referenced):
+                    done.append(key)
             except OSError:
                 continue  # stays a candidate for the next delete/prune pass
-            done.append(key)
     if done:
         store.admissions.drop_retired_candidates(done)
 

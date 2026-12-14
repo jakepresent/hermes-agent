@@ -409,6 +409,16 @@ The clarify ping has two halves, and both must survive a replay: the gateway res
 
 **Preservation gate:** `tests/agent/test_turn_response_intake_relay.py` (the three `gateway feed` cases) and `tests/gateway/test_thinking_progress_render.py` (5 of 7 red on plain v0.23.4).
 
+### 28. Keep large tool archive inventories outside live context
+
+**Behavior to preserve:** Short tool archive lists stay inline. Large lists become one link to a searchable, pageable index in `cache/pruned`, with every exact original still reachable. Repeated compactions consolidate indexed references rather than inserting older lists into the prompt again. An existing bloated handoff is shortened on replay before its first model request; the stored transcript and any user text carried by that handoff stay unchanged. Neither the normal summarizer nor the fork's full-conversation summarizer needs the generated inventory. Index creation fails back to inline references. Age sweeps and session deletion honor index ownership and do not guess when an index cannot be read.
+
+**Upstream anchor:** `cf0eb13cc8` (in v0.23.6) stops carrying older stored lists forward on successful compactions, but still puts all files from one compaction inline and only lifts old list pressure at the next compaction. Keep the bounded index and legacy projection when upgrading unless upstream covers both outcomes.
+
+**Replay commit:** `fix(compaction): keep large tool archive lists off prompt`.
+
+**Preservation gate:** `tests/agent/test_proactive_prune_archive.py` (index retrieval and retention), `tests/agent/test_engine_preflight_wire.py` (existing sessions), and `tests/agent/test_full_conversation_compaction.py` (summarizer input).
+
 ## Intentionally absent
 
 Do not revive these from the old fork unless Jake makes a new product decision:

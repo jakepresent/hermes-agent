@@ -4146,14 +4146,13 @@ Write only the summary body. Do not include any preamble or prefix."""
     @classmethod
     def _find_context_summaries(cls, messages: list[dict[str, Any]], start: int, end: int) -> list[tuple[int, str]]:
         """Find handoff summaries inside a compression window."""
+        from tools.tool_result_storage import strip_archive_inventory
+        # Callers may pass end = len(messages)+1.
         n = len(messages)
-        # Clamp: callers may pass end = len(messages)+1.
-        # Defensive: clamp bounds so a caller passing an out-of-range end (e.g. tail-cut returning
-        # len(messages)+1 when head_end >= n) cannot trigger IndexError. (#75588)
         start = max(0, min(start, n))
         end = max(start, min(end, n))
         return [
-            (idx, cls._strip_summary_prefix(_content_text_for_contains(messages[idx].get("content"))))
+            (idx, strip_archive_inventory(cls._strip_summary_prefix(_content_text_for_contains(messages[idx].get("content")))))
             for idx in range(start, end) if cls._is_context_summary_message(messages[idx])
         ]
 

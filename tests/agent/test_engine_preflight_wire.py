@@ -171,3 +171,30 @@ def test_builtin_compressor_default_sub_threshold_path_unchanged(tmp_path):
     agent._compress_context.assert_not_called()
     agent._emit_status.assert_not_called()
     assert ctx.preflight_compression_blocked is False
+
+
+def test_resuming_a_legacy_summary_indexes_the_list_before_the_request(tmp_path, monkeypatch):
+    from session_rules.turns import _SUMMARY_END_MARKER
+    from tools.tool_result_storage import ARCHIVE_LIST_HEADING, pruned_archive_refs
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    refs = {"cache/pruned/no_extension"} | {f"cache/pruned/older_tool_output_{i:04d}.txt" for i in range(160)}
+    block = "\n\n" + ARCHIVE_LIST_HEADING + "".join(f"\n- {tmp_path / name}" for name in sorted(refs))
+    core = "[CONTEXT COMPACTION — REFERENCE ONLY] Keep the actual decision."
+    tail = "\n\n" + _SUMMARY_END_MARKER + "\n\nThe user’s exact follow-up mentions this archive:\n\n" + ARCHIVE_LIST_HEADING
+    tail += f"\n- {tmp_path / 'cache/pruned/user_quoted_result.txt'}"
+    old = {"role": "user", "_compressed_summary": True, "content": core + block + tail,
+           "api_content": core + block + tail}
+    history = [old, {"role": "assistant", "content": "Prior response."}]
+    agent = _make_agent(_stub_compressor())
+    for _ in range(2):  # cold read of the same legacy row still resolves to the same index
+        ctx = _build(agent, conversation_history=history)
+        projected = ctx.messages[0]
+        assert projected["content"].startswith(core) and projected["content"].endswith(tail)
+        assert projected["api_content"] == projected["content"]
+        assert len(projected["content"]) < 1_000
+        (index,) = pruned_archive_refs([{"content": projected["content"].split(_SUMMARY_END_MARKER, 1)[0]}])
+        assert pruned_archive_refs([{"content": (tmp_path / index).read_text()}]) == refs
+        assert old["content"] == old["api_content"] == core + block + tail
+    assert len(tuple((tmp_path / "cache/pruned").glob("*.txt"))) == 1
+    agent._compress_context.assert_not_called()

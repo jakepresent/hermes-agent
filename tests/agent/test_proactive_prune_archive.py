@@ -232,3 +232,58 @@ def test_compaction_on_a_synced_backend_names_the_remote_archive(home, monkeypat
     rows, written, reverted = archive_compaction_drops(original, replacement, "s1")
     assert (len(written), reverted) == (1, 0)
     assert "full result: ~/.hermes/cache/pruned/" in rows[0]["content"]
+
+
+def test_large_archive_inventory_stays_off_prompt_and_recoverable(home):
+    from session_retention import after_sessions_removed
+    from tools.file_tools import read_file_tool
+    from tools.tool_result_storage import archive_list_for_summary, pruned_archive_refs
+
+    archive_dir = home / "cache" / "pruned"
+    archive_dir.mkdir(parents=True)
+    originals = {archive_dir / f"long-running-session_result_{i:04d}.txt" for i in range(128)}
+    for original in originals:
+        original.write_text(f"exact tool output: {original.stem}\n")
+    refs = {p.relative_to(home).as_posix() for p in originals}
+    first = archive_list_for_summary(refs, [])
+    assert len(first) < 512
+    new_file = archive_dir / "new_result.txt"
+    new_file.write_text("new tool output")
+    second = archive_list_for_summary(
+        pruned_archive_refs([{"content": first}]) | {new_file.relative_to(home).as_posix()}, [])
+    assert len(second) < 512
+    (index_ref,) = pruned_archive_refs([{"content": second}])
+    index_path = home / index_ref
+    index = json.loads(read_file_tool(str(index_path), offset=1, limit=200))["content"]
+    assert pruned_archive_refs([{"content": index}]) == refs | {new_file.relative_to(home).as_posix()}
+    old_result = next(iter(originals))
+    assert old_result.stem in json.loads(read_file_tool(str(old_result)))["content"]
+
+    from persistence.conversation.sessions import NewSession
+    db = open_persistence(profile_scope(home=home), eager=True)
+    try:
+        db.sessions.create(NewSession(session_id="s1", source="cli"))
+        db.messages.append_batch("s1", [NewMessage(role="user", content=second)])
+        stale = time.time() - 400 * 86_400
+        for p in originals | {new_file, index_path}:
+            os.utime(p, (stale, stale))
+        all_files = originals | {new_file, index_path}
+        index_bytes = index_path.read_bytes()
+        index_path.write_text("an unreadable index must not orphan its files\n")
+        os.utime(index_path, (stale, stale))
+        assert cleanup_spillover_cache(max_age_hours=24) == 0
+        assert all(p.exists() for p in all_files)
+        index_path.write_bytes(index_bytes)
+        assert cleanup_spillover_cache(max_age_hours=24) == 0
+        assert all(p.exists() for p in all_files)
+
+        (older_index,) = pruned_archive_refs([{"content": first}])
+        db.sessions.create(NewSession(session_id="s2", source="cli"))
+        db.messages.append_batch("s2", [NewMessage(role="user", content=first)])
+        after_sessions_removed(db, home, db.sessions.delete("s1", media_root=str(home / "media")), reason="delete")
+        assert all(p.exists() for p in originals)
+        assert not new_file.exists() and not index_path.exists()
+        after_sessions_removed(db, home, db.sessions.delete("s2", media_root=str(home / "media")), reason="delete")
+        assert not any(p.exists() for p in originals | {home / older_index})
+    finally:
+        db.close()

@@ -419,6 +419,24 @@ The clarify ping has two halves, and both must survive a replay: the gateway res
 
 **Preservation gate:** `tests/agent/test_proactive_prune_archive.py` (index retrieval and retention), `tests/agent/test_engine_preflight_wire.py` (existing sessions), and `tests/agent/test_full_conversation_compaction.py` (summarizer input).
 
+### 29. A command too long to review goes back to the agent
+
+**Purpose:** Upstream never offers Approve for a command the user could not read whole: when the chat cannot show it, the card offers Deny alone and points at the CLI or Desktop app. On Discord that left Jake with cards he could only refuse, and the agent with the hard "Do NOT retry" stop of a denial or a timeout, so the work stalled. Subagents pasting large files into one shell command hit this repeatedly.
+
+**Behavior to preserve:**
+
+- Before an approval is raised, `_await_gateway_decision` asks the surface whether its prompt is certain to offer Deny alone because it cannot show the whole command (`cannot_show` on the notifier, or on the `NotifyLease` a background child holds). The chat answers from the same renderers it sends with: a cut card preview whose full command cannot go out ahead of it (a chunk cap, or a ``` in the command), or a plain-text prompt that would be marked Deny-only.
+- When it says so, nothing is raised: no card, no queue entry, no `pre_approval_request` or `on_human_input_request` hook (so no phone push). The command, script or action gate returns `_unshowable_block`: the user was not asked and has not refused, save text or data with the file-writing tool or split the work into smaller steps, and do not move the same commands into a script file. The result has `outcome: "unshowable"`, a `user_summary` (`approval.summary.unshowable`, all 17 catalogs) and no consent key, and it does not count toward the denial breaker.
+- Nothing is approved or skipped by this. The shortened command goes through the same scan and the same approval.
+- Upstream's Deny-only prompt stays wherever the outcome is not certain in advance or someone else can still answer: a full-command send that fails once tried, an adapter with its own prompt flow (the local viewer's, relay duck types), and a session with an app viewer attached who holds `session:approve`.
+- A caller that does not read `unshowable` (MCP consent, protected-file writes, editor edits) sees `notify_failed` and fails closed as before.
+
+**Primary paths:** `gateway/run_turn_runner_approval_transport.py` (`_cannot_show`, `_viewer_can_approve`), `gateway/platforms/base_exec_approval.py` (`card_cannot_show_whole`, `full_command_unsendable`), `gateway/run_turn_runner_approval_text.py` (`text_prompt`), `tools/approval_gateway_wait.py` (`_prompt_cannot_be_shown`), `tools/approval_notify_lease.py` (`NotifyLease.cannot_show`), `tools/approval.py` (`_unshowable_block`).
+
+**Replay commit:** `fix(approval): send a command too long to review back to the agent`.
+
+**Preservation gate:** `tests/tools/test_approval_unshowable_bounce.py` and `tests/gateway/test_exec_approval_unshowable_bounce.py` (17 of 20 red on the commit before; the three that stay green guard against bouncing a command the chat can show).
+
 ## Intentionally absent
 
 Do not revive these from the old fork unless Jake makes a new product decision:

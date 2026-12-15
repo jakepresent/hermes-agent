@@ -161,6 +161,21 @@ def _await_coalesced_leader(session_key: str, leader, payload: dict):
     return _finish(payload, resolved, choice, getattr(leader, "reason", None), coalesced=True, **extra)
 
 
+def _prompt_cannot_be_shown(notifier, approval_data: dict) -> bool:
+    """Ask the surface, before anything is raised, whether its prompt is certain to offer Deny alone
+    because it cannot show the whole command (``cannot_show`` on the notifier or its lease). A surface
+    that cannot say, or whose answer fails, is prompted the usual way: this only turns a prompt nobody
+    could approve into a refusal, never a refusal into a prompt or an approval."""
+    probe = getattr(notifier, "cannot_show", None)
+    if not callable(probe):
+        return False
+    try:
+        return bool(probe(dict(approval_data)))
+    except Exception:
+        logger.debug("approval cannot_show probe failed", exc_info=True)
+        return False
+
+
 def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *, surface: str = "gateway",
                             identity: str | None = None) -> dict:
     """Enqueue *approval_data*, notify the user, and block until resolved or timed
@@ -169,6 +184,10 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *,
     "reason"}`` or ``{"resolved": False, "choice": None, "notify_failed": True}``
     when the notify callback raised. Persisting the choice and building the
     tool-facing result stay with the caller.
+
+    A command the surface is certain it cannot show whole is not raised at all: no entry, no hook,
+    no prompt, and the result also carries ``unshowable``. Nobody was asked, so a caller may tell the
+    agent to shorten it; one that does not read the key treats it as undeliverable and fails closed.
 
     Identical concurrent approvals (same *identity* — the executed command, defaulting to the
     displayed ``command`` — and pattern-key set) are coalesced: parallel tool calls would
@@ -190,6 +209,11 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *,
     }
     from tools.approval_notify_lease import current
     owner = current(session_key)
+    if _prompt_cannot_be_shown(owner if owner is not None else notify_cb, approval_data):
+        # Correlation only, as below: never the command text or chat identifiers.
+        logger.info("Approval prompt not raised: the surface cannot show the whole command "
+                    "(session=%s, surface=%s, chars=%d)", session_key, surface, len(payload["command"]))
+        return {"resolved": False, "choice": None, "notify_failed": True, "unshowable": True}
     keys = list(approval_data.get("pattern_keys") or [])
     entry = _ApprovalEntry(approval_data)
     if identity is not None:

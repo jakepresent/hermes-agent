@@ -20,17 +20,24 @@ def approval_text_prompt(adapter: Any, chat_id: str, session_key: str, request_i
     """The plain-text approval prompt for ``adapter``. An adapter that splits long messages gets the
     default layout; one whose send cuts text gets ``_cutting_text_prompt``, and when even that cannot
     show the whole command the request is marked Deny-only like a card that could not."""
+    text, deny_only = text_prompt(adapter, chat_id, command, description, prefix, **flags)
+    if deny_only:
+        from tools.approval import restrict_gateway_approval_card_to_deny
+        restrict_gateway_approval_card_to_deny(session_key, request_id)
+    return text
+
+
+def text_prompt(adapter: Any, chat_id: str, command: str, description: str, prefix: str,
+                **flags: bool) -> tuple[str, bool]:
+    """``(prompt, deny_only)`` with nothing marked: what ``approval_text_prompt`` sends, and whether it
+    offers Deny alone. Also read before a request is raised (``run_turn_runner_approval_transport``)."""
     from gateway.platforms.base_exec_approval import send_cannot_prove_whole
     from gateway.run import _format_exec_approval_fallback
     if getattr(adapter, "splits_long_messages", True):
         text = _format_exec_approval_fallback(command, description, prefix, **flags)
         if not send_cannot_prove_whole(adapter, chat_id, text):  # a capped split drops the instructions too
-            return text
-    text, deny_only = _cutting_text_prompt(adapter, chat_id, command, description, prefix, **flags)
-    if deny_only:
-        from tools.approval import restrict_gateway_approval_card_to_deny
-        restrict_gateway_approval_card_to_deny(session_key, request_id)
-    return text
+            return text, False
+    return _cutting_text_prompt(adapter, chat_id, command, description, prefix, **flags)
 
 
 def _cutting_text_prompt(adapter: Any, chat_id: str, command: str, description: str, prefix: str, *,

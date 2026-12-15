@@ -29,6 +29,7 @@ approval:
     notify_failed: "승인 요청을 전달할 수 없어서 {noun}이(가) 실행되지 않았어요."
     cancelled: "승인 프롬프트가 철회되었거나 전달되지 않아서 {noun}이(가) 실행되지 않았어요."
     blocked: "이 {noun}은(는) 무인 세션에서 허용되지 않아서 실행되지 않았어요."
+    unshowable: "이 {noun}은(는) 너무 길어서 여기에서 승인용으로 전체를 표시할 수 없어 실행되지 않았어요."
     default: "이 {noun}은(는) 실행되지 않았어요."
   noun:
     command: "명령"

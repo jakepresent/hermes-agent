@@ -190,14 +190,27 @@ def send_cannot_prove_whole(adapter: Any, chat_id: str, content: str) -> bool:
         adapter.format_message(content)) > adapter.max_message_length_for_chat(chat_id)
 
 
+def full_command_unsendable(adapter: Any, chat_id: str, command: str) -> bool:
+    """True when it is known, before anything is sent, that the whole ``command`` cannot go out ahead of
+    its card: a ``` in it would close the fence early (the rest would render as markdown), or the chat's
+    chunk cap would drop its tail."""
+    return "```" in command or send_cannot_prove_whole(adapter, chat_id, f"```\n{command}\n```")
+
+
+def card_cannot_show_whole(adapter: Any, chat_id: str, command: str, description: str, smart_denied: bool) -> bool:
+    """True when the button card for ``command`` is certain to offer Deny alone: its preview is cut and
+    the full command cannot be sent ahead of it. Read before the request is raised
+    (``run_turn_runner_approval_transport``). A send that only fails once tried is not known here."""
+    return (render_exec_approval(adapter, command, description, smart_denied, True)[1]
+            and full_command_unsendable(adapter, chat_id, command))
+
+
 async def send_full_command(adapter: Any, chat_id: str, command: str, metadata: Optional[dict]) -> bool:
     """Send the whole command as a fenced block (the adapter's ``send`` splits it to fit) before a
     card whose preview is truncated. False when it cannot be shown verbatim and whole, or a chunk failed."""
-    if "```" in command:  # it would close the fence early and the rest would render as markdown
+    if full_command_unsendable(adapter, chat_id, command):
         return False
     content = f"```\n{command}\n```"
-    if send_cannot_prove_whole(adapter, chat_id, content):
-        return False
     # A mid-turn send: unmarked, a stream-is-the-message adapter seals the live response with it.
     result = await adapter.send(chat_id, content, metadata={**(metadata or {}), "_interim_send": True})
     raw = getattr(result, "raw_response", None)

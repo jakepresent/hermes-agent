@@ -46,6 +46,14 @@ class NotifyLease:
             raise RuntimeError("Approval notification unavailable: background task ended or transport missing")
         target(data)
 
+    def cannot_show(self, data):
+        """The answer of the transport ``notify`` would use (``tools.approval_gateway_wait``)."""
+        from tools import approval
+        with approval._lock:
+            target = self._target_locked()
+        probe = getattr(target, "cannot_show", None)
+        return bool(probe(data)) if callable(probe) else False
+
     def release(self):
         from tools import approval
         with approval._lock:

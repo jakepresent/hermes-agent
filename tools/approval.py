@@ -628,7 +628,7 @@ def _approved() -> dict:
 # ``approval.summary.<outcome>`` (``approval.summary.default`` for unknown outcomes). ``message`` is
 # addressed to the model ("Do NOT retry ..."); surfaces render ``user_summary`` first and fold the
 # model text away, so a Reject click does not read like an error the user caused.
-_USER_SUMMARY_OUTCOMES = frozenset({"denied", "timeout", "notify_failed", "cancelled", "blocked"})
+_USER_SUMMARY_OUTCOMES = frozenset({"denied", "timeout", "notify_failed", "cancelled", "blocked", "unshowable"})
 # ``_GateSpec.noun`` values (identifiers) -> ``approval.noun.<noun>`` for the human sentence.
 _USER_SUMMARY_NOUNS = frozenset({"command", "code", "action"})
 
@@ -668,6 +668,27 @@ def _scan_incomplete_block(why: str) -> dict:
     coverage is only the linear fallback, so nothing but a person may wave it through."""
     return _blocked(_SCAN_INCOMPLETE_BLOCK_MESSAGE.format(why=why),
                     pattern_key=_SCAN_INCOMPLETE_DESCRIPTION, description=_SCAN_INCOMPLETE_DESCRIPTION)
+
+
+# Nobody was asked, so unlike a denial or a timeout this tells the agent how to bring the work back in
+# a shape a person can read. The last sentence keeps the same bar as the refusal above.
+_UNSHOWABLE_BLOCK_MESSAGE = (
+    "BLOCKED: this {noun} needs the user's approval ({description}), and at {total} characters it is "
+    "too long to be shown in full for approval in this chat, so the user was not asked. They have "
+    "not refused it: nobody is asked to approve what they cannot read. Make it short enough to be "
+    "read whole. If most of the length is text or data being saved, save that with the file-writing "
+    "tool and keep the {noun} short; otherwise split the work into smaller steps, each checked like "
+    "any other. Do not move the same commands into a script file to get around this check."
+)
+
+
+def _unshowable_block(noun: str, total: int, *, pattern_key: str, description: str) -> dict:
+    """Refusal for a command, script or action that needs approval where the chat is certain it cannot
+    show it whole and no viewer could approve it (``_await_gateway_decision``'s ``unshowable``). No
+    prompt was raised and no consent key is set: this is not the user's answer."""
+    return {**_blocked(_UNSHOWABLE_BLOCK_MESSAGE.format(noun=noun, total=total, description=description),
+                       pattern_key=pattern_key, description=description),
+            "outcome": "unshowable", "user_summary": _user_summary("unshowable", noun)}
 
 
 _NO_REVIEWER_BYPASS = "approvals are bypassed (--yolo, /yolo or approvals.mode: off)"
@@ -1010,6 +1031,17 @@ def _smart_gate(spec: _GateSpec, command: str, description: str, pattern_key: st
     }, True
 
 
+def _unasked_result(spec: _GateSpec, decision: dict, *, command: str, pattern_key: str, description: str) -> dict | None:
+    """The result when no prompt reached the user: the surface was certain it could not show the
+    command whole (the agent is told to shorten it), or the send failed. ``None`` when one did."""
+    if decision.get("unshowable"):
+        return _unshowable_block(spec.noun, len(command), pattern_key=pattern_key, description=description)
+    if decision.get("notify_failed"):
+        return _denied(spec.notify_failed, pattern_key=pattern_key,
+                       description=description, outcome="notify_failed", noun=spec.noun)
+    return None
+
+
 def _human_decision(spec: _GateSpec, *, command: str, description: str,
                     pattern_key: str, pattern_keys: list[str],
                     session_key: str, approval_callback, is_cli: bool, is_gateway: bool,
@@ -1104,9 +1136,9 @@ def _human_decision(spec: _GateSpec, *, command: str, description: str,
             if smart_denied:
                 data["smart_denied"] = True
             decision = _await_gateway_decision(session_key, notify_cb, data, surface="gateway", identity=command)
-            if decision.get("notify_failed"):
-                return _denied(spec.notify_failed, pattern_key=pattern_key,
-                               description=description, outcome="notify_failed", noun=spec.noun)
+            if (unasked := _unasked_result(spec, decision, command=command, pattern_key=pattern_key,
+                                           description=description)) is not None:
+                return unasked
             # Consent contract: silence is NOT consent, and an explicit deny is a hard
             # halt — both produce a BLOCKED outcome. ``/deny <reason>`` free text is
             # relayed verbatim so the agent can adapt rather than only hearing "denied".

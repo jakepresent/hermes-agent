@@ -6,8 +6,53 @@ unregisters the session's notifier (#133514). ``tools.approval_notify_lease.acqu
 rendered through the adapter that answers that chat when the prompt is raised (the turn's own
 resolver), never through the finished turn's stream or typing state, and never projected onto its
 canonical execution generation, which has settled by then and would refuse it.
+
+Both notifiers also carry ``cannot_show``: asked before a request is raised
+(``tools.approval_gateway_wait``), it says whether the chat is certain to offer Deny alone because it
+cannot show the whole command. The agent is then told to shorten the command, instead of the user
+being handed a prompt they can only refuse.
 """
 from gateway.turn_context import TurnContext
+
+
+def _viewer_can_approve(owner) -> bool:
+    """True while an app viewer that may approve is attached to the turn's session. It shows the whole
+    command, so a chat prompt that offers Deny alone can still be answered there."""
+    if owner is None:
+        return False
+    authority, session_id, _generation = owner
+    live = authority.sessions.get(session_id)
+    if live is None:
+        return False
+    with live.event_stream.lock:
+        return any("session:approve" in member.capabilities for member in live.subscribers.values())
+
+
+def _cannot_show(ctx, data, owner=None) -> bool:
+    """True when the chat's prompt for ``data`` is certain to offer Deny alone because the whole
+    command cannot be shown there, and no attached viewer could approve it either. Only what is known
+    before anything is sent counts; a send that fails once tried still gets the Deny-only prompt."""
+    from gateway.platforms.base import BasePlatformAdapter
+    from gateway.platforms.base_exec_approval import card_cannot_show_whole, ea_default_reason_text
+    from gateway.run import _redact_approval_command
+    from gateway.run_turn_runner import _renders_exec_approval_buttons
+    from gateway.run_turn_runner_approval_text import text_prompt
+    adapter = ctx._status_adapter
+    # Only the shared renderers are read ahead. An adapter with its own prompt flow (the local viewer's,
+    # a relay duck type) decides for itself.
+    if (not isinstance(adapter, BasePlatformAdapter)
+            or type(adapter).send_exec_approval is not BasePlatformAdapter.send_exec_approval):
+        return False
+    # The same values ``TurnRunner._render_approval_sync`` renders.
+    command = _redact_approval_command(data.get("command", ""))
+    description = _redact_approval_command(data.get("description")) or ea_default_reason_text()
+    flags = {k: data.get(k, d) for k, d in (("allow_permanent", True), ("allow_session", True), ("smart_denied", False))}
+    if _renders_exec_approval_buttons(type(adapter)):
+        deny_only = card_cannot_show_whole(adapter, ctx._status_chat_id, command, description, flags["smart_denied"])
+    else:
+        deny_only = text_prompt(adapter, ctx._status_chat_id, command, description,
+                                getattr(adapter, "typed_command_prefix", "/"), **flags)[1]
+    return deny_only and not _viewer_can_approve(owner)
 
 
 def approval_transport(turn):
@@ -37,6 +82,10 @@ def approval_transport(turn):
         if origin._status_adapter is None:
             raise RuntimeError("Approval notification unavailable: no chat can show this prompt")
         presenter._render_approval_sync(data, background=True)
+
+    # A background prompt is never projected onto the session's viewers, so only the chat is asked.
+    notify.cannot_show = lambda data: _cannot_show(turn._ctx, data, turn._approval_owner)
+    background_notify.cannot_show = lambda data: origin._status_adapter is not None and _cannot_show(origin, data)
 
     # Only a chat platform can show a prompt once the turn is gone. API/webhook runs answer through
     # their own run, and a local viewer's prompts ride the turn's canonical stream: publishing no

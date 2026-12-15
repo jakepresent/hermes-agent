@@ -29,6 +29,7 @@ approval:
     notify_failed: "Níorbh fhéidir an iarratas ceada a sheachadadh — níor ritheadh {noun}."
     cancelled: "Tarraingíodh siar an leid cheada nó níor shroich sí tú — níor ritheadh {noun}."
     blocked: "Ní cheadaítear {noun} seo i seisiún gan fhreastal — níor ritheadh é."
+    unshowable: "Tá {noun} seo rófhada le taispeáint ina iomláine anseo le haghaidh ceada — níor ritheadh é."
     default: "Níor ritheadh {noun} seo."
   noun:
     command: "an t-ordú"

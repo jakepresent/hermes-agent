@@ -437,6 +437,24 @@ The clarify ping has two halves, and both must survive a replay: the gateway res
 
 **Preservation gate:** `tests/tools/test_approval_unshowable_bounce.py` and `tests/gateway/test_exec_approval_unshowable_bounce.py` (17 of 20 red on the commit before; the three that stay green guard against bouncing a command the chat can show).
 
+### 30. Native local audio for GPT-6.3 Astra on Codex (`listen_audio`)
+
+**Purpose:** Let Jake ask GPT-6.3 Astra on the Codex subscription to hear a short local clip directly (sound, pronunciation, delivery) without an extra model or STT. Upstream's Codex adapter keeps only text and image parts in `function_call_output`, so audio never reached the model.
+
+**Behavior to preserve:**
+
+- `listen_audio(path)` is registered into the `vision` toolset only (not the static `TOOLSETS` list, so composite platform inference keeps `vision`) and is not core, so tool discovery defers it; the description is Jake's fixed wording (its first sentence clips in the catalog, exempted in `test_builtin_catalog_lines_are_whole_first_sentences`).
+- It is an inline executor (`agent/inline_tool_executors.py`): it needs the live agent and the real tool-call id. Registry dispatch (execute_code RPC, plain `handle_function_call`) returns an error.
+- Route gate, checked at call time and again at send time: `api_mode` `codex_responses`, provider `openai-codex`, base URL `https://chatgpt.com/backend-api/codex`, agent model and request model `gpt-6.3-astra`. Any other route refuses before reading the file or drops the queued clip (model switch, fallback, other api mode); auxiliary clients never see it because history holds text only.
+- Source: absolute local path on a local terminal backend, no URLs/`file:`/`data:`, `get_read_block_error`, regular file via `O_NONBLOCK` open + `fstat` (FIFOs/directories refused), ≤ 20 MB, ≤ 60 s. PCM WAV is parsed by the stdlib and re-headed; other sniffed containers (MP3, OGG/Opus, FLAC, M4A/AAC, WebM) go through ffmpeg with the demuxer forced from the magic bytes, `-protocol_whitelist file|pipe`, reading an in-memory memfd (stdin off Linux), output mono 24 kHz PCM WAV.
+- The clip lives only in memory on the calling agent, keyed by tool-call id (≤ 4 per request). The tool result and history hold a text receipt that tells the model to say so if no audio follows. `attach_pending_audio` runs in `turn_api_call._perform_api_call` after Codex preflight (past request dumps and LLM middleware, which see the receipt only) and appends `{"type": "input_audio", "audio_url": "data:audio/wav;base64,…"}` to that call's own `function_call_output` only while the output follows every model-authored item (next request and its retries). After a model reply, or a call-id/receipt mismatch, the clip is dropped; paths in history are never re-opened.
+
+**Primary paths:** `tools/listen_audio_tool.py`, `tools/listen_audio_media.py`, `agent/inline_tool_executors.py`, `agent/turn_api_call.py`.
+
+**Replay commit:** `feat(tools): listen_audio sends a local clip natively to GPT-6.3 Astra on Codex`.
+
+**Preservation gate:** `tests/tools/test_listen_audio_tool.py` (red on the commit before: module absent). Prompt-surface snapshot: `tests/fixtures/prompt_surface/tools/tool_search*.json`.
+
 ## Intentionally absent
 
 Do not revive these from the old fork unless Jake makes a new product decision:

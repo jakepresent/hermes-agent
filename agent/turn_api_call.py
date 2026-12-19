@@ -98,6 +98,11 @@ def perform_api_call(
                 next_api_kwargs, allow_stream=False, drop_replay_item_ids=drops_replay_item_ids(agent.base_url),
                 sanitize_harmony_tokens=agent._is_codex_backend(),
             )
+        # listen_audio clips join their own tool output only here, past dumps and middleware; any
+        # other route drops them.
+        from tools.listen_audio_tool import attach_pending_audio
+
+        next_api_kwargs = attach_pending_audio(agent, next_api_kwargs)
         if _use_streaming:
             return agent._interruptible_streaming_api_call(
                 next_api_kwargs, on_first_delta=_stop_spinner

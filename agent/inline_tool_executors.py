@@ -346,6 +346,11 @@ _RAW_INLINE_TOOL_EXECUTORS: dict[str, InlineToolExecutor] = {
         ("accent", "accent"), ("mode", "mode"), ("layout", "layout"), ("picker", "picker"),
     ),
     "setup_beat": _setup_beat,
+    # The clip waits on THIS agent, keyed by the call id its tool output will carry.
+    "listen_audio": _tool(
+        "tools.listen_audio_tool", "listen_audio_tool", ("path", "path", ""),
+        agent=lambda agent, ctx: agent, tool_call_id=lambda agent, ctx: ctx.tool_call_id,
+    ),
     "manage_connections": _manage_connections,
     "manage_catalog": _manage_catalog,
     "setup_mcp": _setup_mcp_shim,

@@ -443,7 +443,7 @@ The clarify ping has two halves, and both must survive a replay: the gateway res
 
 **Behavior to preserve:**
 
-- `listen_audio(path)` is registered into the `vision` toolset only (not the static `TOOLSETS` list, so composite platform inference keeps `vision`) and is not core, so tool discovery defers it; the description is Jake's fixed wording (its first sentence clips in the catalog, exempted in `test_builtin_catalog_lines_are_whole_first_sentences`).
+- `listen_audio(path)` is registered into the `vision` toolset only (not the static `TOOLSETS` list, so composite platform inference keeps `vision`) and is not core, so tool discovery defers it; the catalog names the supported model and provider.
 - It is an inline executor (`agent/inline_tool_executors.py`): it needs the live agent and the real tool-call id. Registry dispatch (execute_code RPC, plain `handle_function_call`) returns an error.
 - Route gate, checked at call time and again at send time: `api_mode` `codex_responses`, provider `openai-codex`, base URL `https://chatgpt.com/backend-api/codex`, agent model and request model `gpt-6.3-astra`. Any other route refuses before reading the file or drops the queued clip (model switch, fallback, other api mode); auxiliary clients never see it because history holds text only.
 - Source: absolute local path on a local terminal backend, no URLs/`file:`/`data:`, `get_read_block_error`, regular file via `O_NONBLOCK` open + `fstat` (FIFOs/directories refused), ≤ 20 MB, ≤ 60 s. PCM WAV is parsed by the stdlib and re-headed; other sniffed containers (MP3, OGG/Opus, FLAC, M4A/AAC, WebM) go through ffmpeg with the demuxer forced from the magic bytes, `-protocol_whitelist file|pipe`, reading an in-memory memfd (stdin off Linux), output mono 24 kHz PCM WAV.
@@ -451,7 +451,7 @@ The clarify ping has two halves, and both must survive a replay: the gateway res
 
 **Primary paths:** `tools/listen_audio_tool.py`, `tools/listen_audio_media.py`, `agent/inline_tool_executors.py`, `agent/turn_api_call.py`.
 
-**Replay commit:** `feat(tools): listen_audio sends a local clip natively to GPT-6.3 Astra on Codex`.
+**Replay commits:** `34b5687901d` and `fix(audio): release clips after responses and fit the discovery catalog`.
 
 **Preservation gate:** `tests/tools/test_listen_audio_tool.py` (red on the commit before: module absent). Prompt-surface snapshot: `tests/fixtures/prompt_surface/tools/tool_search*.json`.
 

@@ -131,6 +131,7 @@ def perform_api_call(
         )
 
     from hermes_cli.middleware import run_llm_execution_middleware
+    from tools.listen_audio_tool import clear_pending_audio
 
     # The ``_model_request_active`` bracket is taken under the redirect lock when one exists,
     # so redirect() can't observe a half-toggled flag.
@@ -148,6 +149,7 @@ def perform_api_call(
             provider=agent.provider, base_url=agent.base_url, api_mode=agent.api_mode,
             api_call_count=api_call_count, middleware_trace=list(_llm_middleware_trace),
         )
+        clear_pending_audio(agent)
     finally:
         with _bracket:
             if _model_request_active is not None:
